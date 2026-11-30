@@ -1,0 +1,456 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Next 1000000 — Browser Normalizer & Gap Auditor</title>
+  <style>
+    :root {
+      --bg: #0c0f16;
+      --panel: #151a24;
+      --border: #263044;
+      --text: #e6edf7;
+      --muted: #93a3bd;
+      --accent: #4da3ff;
+      --ok: #2ecc71;
+      --warn: #f39c12;
+      --bad: #ff5c5c;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 20px;
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    .wrap {
+      max-width: 920px;
+      margin: 0 auto;
+      display: grid;
+      gap: 16px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 16px;
+    }
+    h1 { margin: 0 0 6px; font-size: 1.25rem; }
+    .sub { color: var(--muted); font-size: 0.9rem; margin: 0; }
+    .controls {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+      margin-top: 14px;
+    }
+    label {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+    input[type="number"], input[type="file"], textarea {
+      width: 100%;
+      padding: 8px 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: #0d1119;
+      color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.85rem;
+    }
+    textarea { min-height: 110px; resize: vertical; }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+      margin-top: 14px;
+    }
+    button {
+      padding: 9px 14px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--accent);
+      color: #07101d;
+      font-weight: 600;
+      cursor: pointer;
+    }
+    button.secondary {
+      background: #1d2536;
+      color: var(--text);
+    }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .stat {
+      background: #0f141e;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+    }
+    .stat .k { font-size: 0.75rem; color: var(--muted); text-transform: uppercase; }
+    .stat .v { font-size: 1.1rem; font-weight: 700; margin-top: 2px; font-family: monospace; }
+    .ok { color: var(--ok); }
+    .warn { color: var(--warn); }
+    .bad { color: var(--bad); }
+    pre {
+      background: #0b0e14;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 12px;
+      max-height: 280px;
+      overflow: auto;
+      font-size: 0.8rem;
+      margin: 10px 0 0;
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>Next 1000000 — Browser Normalizer & Sequence Gap Auditor</h1>
+      <p class="sub">Runs 100% locally in your browser. Repairs line wraps, missing/double hyphens, and <code>jota</code> &rarr; <code>iota</code> drift, then flags true integer gaps and duplicates.</p>
+
+      <div class="controls">
+        <label>
+          Source File (.txt / extracted log)
+          <input id="fileInput" type="file" accept=".txt,.log,.md,.csv,text/plain" />
+        </label>
+        <label>
+          Anchor Start ID
+          <input id="startInput" type="number" value="110032" />
+        </label>
+        <label>
+          Expected End ID (optional)
+          <input id="endInput" type="number" placeholder="e.g. 1110031" />
+        </label>
+      </div>
+
+      <label style="margin-top: 12px;">
+        Or Paste Batch Excerpt Directly
+        <textarea id="pasteInput" placeholder="rho-110032-check&#10;sigma-110033-check&#10;upsilon110107--check"></textarea>
+      </label>
+
+      <div class="actions">
+        <button id="runBtn">Normalize & Audit</button>
+        <button id="dlTxtBtn" class="secondary" disabled>Download Normalized .TXT</button>
+        <button id="dlJsonBtn" class="secondary" disabled>Download Gap Report .JSON</button>
+        <button id="dlCsvBtn" class="secondary" disabled>Download Index .CSV</button>
+      </div>
+      <p id="statusText" class="sub" style="margin-top: 10px;">Ready.</p>
+    </div>
+
+    <div class="card" id="resultsCard" style="display: none;">
+      <strong>Audit Summary</strong>
+      <div class="stats" id="statsGrid"></div>
+      <pre id="reportPreview"></pre>
+    </div>
+  </div>
+
+  <script>
+    const GREEK_CYCLE = [
+      "rho", "sigma", "tau", "upsilon", "phi", "chi", "psi", "omega",
+      "alpha", "beta", "gamma", "delta", "epsilon", "zeta", "eta", "theta",
+      "iota", "kappa", "lambda", "mu", "nu", "xi", "omicron", "pi"
+    ];
+
+    const GREEK_ALIASES = new Map([
+      ["jota", "iota"],
+      ["ι", "iota"]
+    ]);
+
+    const GREEK_PATTERN_STR =
+      "(?:rho|sigma|tau|upsilon|phi|chi|psi|omega|" +
+      "alpha|beta|gamma|delta|epsilon|zeta|eta|theta|" +
+      "iota|jota|kappa|lambda|mu|nu|xi|omicron|pi)";
+
+    const TOKEN_RE = new RegExp(
+      `\\b(?:(?<prefix>${GREEK_PATTERN_STR})\\s*-?\\s*)?(?<num>\\d{5,7})(?:\\s*-+\\s*check)?`,
+      "gi"
+    );
+
+    const STANDALONE_GREEK_RE = new RegExp(`^\\s*(${GREEK_PATTERN_STR})\\s*$`, "i");
+    const NOISE_LINE_RE =
+      /^\s*(?:Next\s*1000000(?:\s*[-–—|]?\s*Part\s*\d+)?|Page\s+\d+(?:\s+of\s+\d+)?|\d+\s*\/\s*26670)\s*$/i;
+
+    let lastOutputs = { txt: "", json: "", csv: "" };
+
+    function canonicalGreek(rawPrefix) {
+      if (!rawPrefix) return "";
+      const low = rawPrefix.trim().toLowerCase();
+      return GREEK_ALIASES.get(low) || low;
+    }
+
+    function expectedGreekForNumber(num, startNum) {
+      const len = GREEK_CYCLE.length;
+      const offset = (((num - startNum) % len) + len) % len;
+      return GREEK_CYCLE[offset];
+    }
+
+    function preprocessText(rawText) {
+      const lines = rawText.split(/\r?\n/);
+      const cleanedLines = [];
+
+      for (const line of lines) {
+        const stripped = line.trim();
+        if (!stripped || NOISE_LINE_RE.test(stripped)) continue;
+        cleanedLines.push(stripped);
+      }
+
+      const joined = [];
+      for (const line of cleanedLines) {
+        if (joined.length === 0) {
+          joined.push(line);
+          continue;
+        }
+        const prev = joined[joined.length - 1];
+        if (/-+$/.test(prev)) {
+          joined[joined.length - 1] = `${prev}${line}`;
+        } else if (/^-*check\b/i.test(line)) {
+          joined[joined.length - 1] = `${prev}${line}`;
+        } else if (/^\d{5,7}-*check$/i.test(prev) && STANDALONE_GREEK_RE.test(line)) {
+          joined[joined.length - 1] = `${line}-${prev}`;
+        } else {
+          joined.push(line);
+        }
+      }
+
+      return joined.join("\n");
+    }
+
+    function extractEntries(text, startNum, minValidNum = 100000, maxValidNum = 2000000) {
+      const entries = [];
+      const anomalies = [];
+      TOKEN_RE.lastIndex = 0;
+
+      let match;
+      while ((match = TOKEN_RE.exec(text)) !== null) {
+        const rawPrefix = match.groups && match.groups.prefix ? match.groups.prefix : null;
+        const num = Number.parseInt(match.groups.num, 10);
+        if (num < minValidNum || num > maxValidNum) continue;
+
+        const normPrefix = canonicalGreek(rawPrefix);
+        const calcPrefix = expectedGreekForNumber(num, startNum);
+        const rawToken = match[0];
+        const canonicalToken = `${calcPrefix}-${num}-check`;
+
+        const hasHyphenIssue =
+          /--/.test(rawToken) ||
+          (rawPrefix !== null && !rawToken.toLowerCase().includes(`${rawPrefix.toLowerCase()}-`));
+        const hasMissingPrefix = rawPrefix === null;
+        const hasGreekMismatch = Boolean(normPrefix) && normPrefix !== calcPrefix;
+        const wasRepaired = hasHyphenIssue || hasMissingPrefix || hasGreekMismatch;
+
+        if (wasRepaired) {
+          anomalies.push({
+            num,
+            rawToken,
+            canonicalToken,
+            rawPrefix,
+            expectedPrefix: calcPrefix,
+            missingPrefix: hasMissingPrefix,
+            hyphenOrWrapIssue: hasHyphenIssue,
+            greekMismatch: hasGreekMismatch
+          });
+        }
+
+        entries.push({ num, greek: calcPrefix, canonicalToken, rawToken, wasRepaired });
+      }
+
+      return { entries, anomalies };
+    }
+
+    function auditSequence(entries, startNum, expectedEnd = null) {
+      if (entries.length === 0) {
+        return {
+          totalEntriesParsed: 0,
+          uniqueEntriesCount: 0,
+          firstNum: null,
+          lastNum: null,
+          expectedEnd,
+          totalMissingIntegers: 0,
+          missingRanges: [],
+          duplicates: [],
+          outOfOrderSteps: []
+        };
+      }
+
+      const nums = entries.map((e) => e.num);
+      const firstNum = nums[0];
+      const lastNum = nums[nums.length - 1];
+
+      const outOfOrderSteps = [];
+      for (let i = 1; i < nums.length; i++) {
+        if (nums[i] !== nums[i - 1] + 1) {
+          outOfOrderSteps.push({
+            index: i,
+            from: nums[i - 1],
+            to: nums[i],
+            delta: nums[i] - nums[i - 1]
+          });
+        }
+      }
+
+      const seen = new Set();
+      const duplicateSet = new Set();
+      for (const n of nums) {
+        if (seen.has(n)) duplicateSet.add(n);
+        else seen.add(n);
+      }
+
+      const auditStart = Math.min(startNum, firstNum);
+      const uniqueSorted = Array.from(seen).sort((a, b) => a - b);
+      const missingRanges = [];
+
+      if (uniqueSorted[0] > auditStart) {
+        missingRanges.push({
+          start: auditStart,
+          end: uniqueSorted[0] - 1,
+          count: uniqueSorted[0] - auditStart,
+          reason: "leading_gap"
+        });
+      }
+
+      for (let i = 1; i < uniqueSorted.length; i++) {
+        if (uniqueSorted[i] > uniqueSorted[i - 1] + 1) {
+          missingRanges.push({
+            start: uniqueSorted[i - 1] + 1,
+            end: uniqueSorted[i] - 1,
+            count: uniqueSorted[i] - uniqueSorted[i - 1] - 1,
+            reason: "interior_gap"
+          });
+        }
+      }
+
+      if (expectedEnd !== null && uniqueSorted[uniqueSorted.length - 1] < expectedEnd) {
+        missingRanges.push({
+          start: uniqueSorted[uniqueSorted.length - 1] + 1,
+          end: expectedEnd,
+          count: expectedEnd - uniqueSorted[uniqueSorted.length - 1],
+          reason: "trailing_gap_before_expected_end"
+        });
+      }
+
+      const totalMissingIntegers = missingRanges.reduce((sum, r) => sum + r.count, 0);
+
+      return {
+        totalEntriesParsed: entries.length,
+        uniqueEntriesCount: uniqueSorted.length,
+        firstNum,
+        lastNum,
+        expectedEnd,
+        totalMissingIntegers,
+        missingRanges,
+        duplicates: Array.from(duplicateSet).sort((a, b) => a - b),
+        outOfOrderSteps
+      };
+    }
+
+    function escapeCsv(val) {
+      const s = String(val ?? "");
+      return /[",\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
+    }
+
+    function buildCsv(entries) {
+      const header = "seq_order,num,greek,canonical_token,was_repaired,raw_token";
+      const rows = entries.map((e, i) =>
+        [i + 1, e.num, e.greek, e.canonicalToken, e.wasRepaired, e.rawToken].map(escapeCsv).join(",")
+      );
+      return [header, ...rows].join("\n") + "\n";
+    }
+
+    function triggerDownload(content, filename, mimeType) {
+      const blob = new Blob([content], { type: mimeType });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+
+    async function readSourceText() {
+      const fileInput = document.getElementById("fileInput");
+      if (fileInput.files && fileInput.files[0]) {
+        return await fileInput.files[0].text();
+      }
+      return document.getElementById("pasteInput").value;
+    }
+
+    function renderStats(audit, anomalyCount) {
+      const grid = document.getElementById("statsGrid");
+      const gapCls = audit.totalMissingIntegers === 0 ? "ok" : "bad";
+      const dupCls = audit.duplicates.length === 0 ? "ok" : "warn";
+      const anomCls = anomalyCount === 0 ? "ok" : "warn";
+
+      grid.innerHTML = `
+        <div class="stat"><div class="k">Parsed Entries</div><div class="v">${audit.totalEntriesParsed.toLocaleString()}</div></div>
+        <div class="stat"><div class="k">Missing IDs</div><div class="v ${gapCls}">${audit.totalMissingIntegers.toLocaleString()}</div></div>
+        <div class="stat"><div class="k">Duplicates</div><div class="v ${dupCls}">${audit.duplicates.length.toLocaleString()}</div></div>
+        <div class="stat"><div class="k">Repaired Syntax</div><div class="v ${anomCls}">${anomalyCount.toLocaleString()}</div></div>
+      `;
+    }
+
+    document.getElementById("runBtn").addEventListener("click", async () => {
+      const statusEl = document.getElementById("statusText");
+      statusEl.textContent = "Reading source and running audit...";
+
+      const rawText = await readSourceText();
+      if (!rawText || !rawText.trim()) {
+        statusEl.textContent = "Please choose a file or paste text first.";
+        return;
+      }
+
+      const startNum = Number.parseInt(document.getElementById("startInput").value, 10) || 110032;
+      const endRaw = document.getElementById("endInput").value.trim();
+      const expectedEnd = endRaw === "" ? null : Number.parseInt(endRaw, 10);
+
+      const preprocessed = preprocessText(rawText);
+      const { entries, anomalies } = extractEntries(preprocessed, startNum);
+      const audit = auditSequence(entries, startNum, expectedEnd);
+
+      const reportObj = {
+        sequenceAudit: audit,
+        syntaxAnomalyCount: anomalies.length,
+        sampleSyntaxAnomalies: anomalies.slice(0, 200)
+      };
+
+      lastOutputs = {
+        txt: entries.map((e) => e.canonicalToken).join("\n") + (entries.length ? "\n" : ""),
+        json: JSON.stringify(reportObj, null, 2),
+        csv: buildCsv(entries)
+      };
+
+      document.getElementById("dlTxtBtn").disabled = entries.length === 0;
+      document.getElementById("dlJsonBtn").disabled = false;
+      document.getElementById("dlCsvBtn").disabled = entries.length === 0;
+
+      document.getElementById("resultsCard").style.display = "block";
+      renderStats(audit, anomalies.length);
+      document.getElementById("reportPreview").textContent = lastOutputs.json;
+
+      const rangeStr = audit.firstNum !== null ? `${audit.firstNum} -> ${audit.lastNum}` : "none";
+      statusEl.textContent = `Done (${rangeStr}). Ready to export.`;
+    });
+
+    document.getElementById("dlTxtBtn").addEventListener("click", () =>
+      triggerDownload(lastOutputs.txt, "normalized_entries.txt", "text/plain;charset=utf-8")
+    );
+    document.getElementById("dlJsonBtn").addEventListener("click", () =>
+      triggerDownload(lastOutputs.json, "audit_report.json", "application/json;charset=utf-8")
+    );
+    document.getElementById("dlCsvBtn").addEventListener("click", () =>
+      triggerDownload(lastOutputs.csv, "entries_index.csv", "text/csv;charset=utf-8")
+    );
+  </script>
+</body>
+</html>
